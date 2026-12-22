@@ -8,6 +8,7 @@ readonly DEFAULT_SDK_REF="v3.8.1_build_84"
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 work_root="${BUILD_DIR:-"$repo_root/.build-linux"}"
 upstream_ref="${UPSTREAM_REF:-$DEFAULT_UPSTREAM_REF}"
+upstream_checkout="$repo_root/vendor/goldsrc-dsp"
 sdk_ref="${VST3_SDK_REF:-$DEFAULT_SDK_REF}"
 
 src_dir="$work_root/upstream"
