@@ -2,7 +2,9 @@
 
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <string_view>
+#include <xcb/xcb.h>
 
 #include "base/source/fstring.h"
 
@@ -65,6 +67,29 @@ void add_switch(Vst::ParameterContainer& params, const char* title, Vst::ParamID
 
 // The host can still resize the editor; each accepted size is snapped to one of the
 // persistent UI size parameter values so the host state and the actual window cannot diverge.
+void map_embedded_x11_children(void* parent)
+{
+    if (!parent)
+        return;
+
+    xcb_connection_t* connection = xcb_connect(nullptr, nullptr);
+    if (!connection)
+        return;
+    if (xcb_connection_has_error(connection) != 0)
+    {
+        xcb_disconnect(connection);
+        return;
+    }
+
+    const auto parent_window =
+        static_cast<xcb_window_t>(reinterpret_cast<std::uintptr_t>(parent));
+    // The host creates a dedicated, mapped X11 container for this editor. VSTGUI owns
+    // its child windows, but some XEmbed hosts do not map them after attachment.
+    xcb_map_subwindows(connection, parent_window);
+    xcb_flush(connection);
+    xcb_disconnect(connection);
+}
+
 class HLRoomEditor final : public VSTGUI::VST3Editor
 {
 public:
@@ -120,6 +145,9 @@ protected:
             // Apply the stored parameter after the host has attached the native frame. Initial
             // onSize callbacks during open must not overwrite the saved choice.
             setZoomFactor(controller_->get_ui_zoom_factor());
+            // Map the editor's child X11 windows from the plugin side. The parent is the
+            // host-owned XEmbed container supplied to IPlugView::open().
+            map_embedded_x11_children(parent);
             open_complete_ = true;
         }
         return result;

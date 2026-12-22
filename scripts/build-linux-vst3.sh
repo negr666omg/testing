@@ -42,7 +42,13 @@ cp -a "$vendor_src/." "$src_dir/"
 printf '[2/5] Fetching Steinberg VST3 SDK %s...\n' "$sdk_ref"
 git clone --recursive --branch "$sdk_ref" "$VST3_SDK_URL" "$src_dir/vst3sdk"
 
-printf '[3/5] Configuring the Linux VST3 target...\n'
+printf '[3/5] Using the repository-pinned VSTGUI Linux platform sources...\n'
+vstgui_linux_dir="$src_dir/vst3sdk/vstgui4/vstgui/lib/platform/linux"
+[[ -d "$vstgui_linux_dir" ]] || fail "VSTGUI Linux source directory is missing in the SDK"
+cp "$repo_root/vendor/vstgui-linux/x11frame.cpp" "$vstgui_linux_dir/x11frame.cpp"
+cp "$repo_root/vendor/vstgui-linux/x11platform.cpp" "$vstgui_linux_dir/x11platform.cpp"
+
+printf '[4/5] Configuring the Linux VST3 target...\n'
 cmake -S "$src_dir/cpp" -B "$build_dir" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DSMTG_ENABLE_VST3_PLUGIN_EXAMPLES=OFF \
@@ -50,7 +56,7 @@ cmake -S "$src_dir/cpp" -B "$build_dir" -G Ninja \
     -DSMTG_ENABLE_VSTGUI_SUPPORT=ON \
     -DSMTG_RUN_VST_VALIDATOR=OFF
 
-printf '[4/5] Compiling GoldSrc DSP...\n'
+printf '[5/5] Compiling GoldSrc DSP...\n'
 cmake --build "$build_dir" --parallel "$build_jobs"
 
 printf '[5/5] Verifying and packaging the Linux VST3 bundle...\n'

@@ -2,7 +2,7 @@
 
 This repository contains the Linux-ready GoldSrc DSP source under `vendor/goldsrc-dsp-src/`, based on [chelovek-jpeg/goldsrc-dsp](https://github.com/chelovek-jpeg/goldsrc-dsp) commit `083a269ee82a2f44f2b80a9234b799dadee03814`.
 
-The Linux-specific VSTGUI/X11 lifecycle handling and the persistent **UI size** control are part of the source files and editor description in this repository. The build does not download the upstream DSP source, use a Git submodule, or apply source patches. The only separately fetched dependency is Steinberg's VST3 SDK.
+The Linux-specific editor behaviour is included in this repository: the X11 child-window mapping is implemented in the plugin editor, the VSTGUI Linux platform sources are pinned under `vendor/vstgui-linux/`, and the persistent **UI size** control is part of the plugin controller and editor description. There is no submodule, patch script, or build-time source-hunk modification. The build fetches only Steinberg's VST3 SDK, then uses the repository's complete platform source files for the two VSTGUI Linux integration units.
 
 ## Linux build and installation
 
@@ -47,7 +47,7 @@ The **UI size** selector is part of the plugin editor and offers 100%, 125%, 150
 
 Dragging the editor edge is also supported. The window snaps to the same five values and writes the selected value back to the parameter, so both ways of changing size stay in sync.
 
-The Linux VSTGUI X11 frame maps its child window when the frame is created. This avoids an unmapped embedded editor after closing and reopening the plugin window.
+The plugin maps its child X11 windows after attaching the VSTGUI frame. The vendored VSTGUI platform sources also ensure the host run loop is attached before X11 initialization and released when the last frame closes. This prevents stale run-loop reuse on subsequent editor opens.
 
 ## Validator note
 

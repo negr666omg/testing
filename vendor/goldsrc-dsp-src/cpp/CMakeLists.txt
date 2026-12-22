@@ -38,6 +38,7 @@ target_link_libraries(goldsrc_dsp
     PRIVATE
         vstgui_support
         sdk
+        xcb
 )
 
 # VST3Editor loads the "view" template from Contents/Resources at run time, and the picture names in its
