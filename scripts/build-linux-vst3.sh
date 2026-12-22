@@ -40,7 +40,7 @@ grep -q 'resource/info.rc' "$cmake_file" ||
     fail "expected Windows resource entry was not found; inspect the upstream CMakeLists.txt"
 sed -i '/resource\/info\.rc/d' "$cmake_file"
 # Linux VSTGUI references IPluginFactoryInternal::iid; compile the SDK implementation explicitly.
-sed -i '/preset_state\\.cpp/a\\    ${SDK_DIR}/public.sdk/source/main/pluginfactory.cpp' "$cmake_file"
+sed -i '/preset_state\.cpp/a\    ${SDK_DIR}/public.sdk/source/main/pluginfactory.cpp' "$cmake_file"
 
 printf '[4/5] Configuring and compiling the original VST3 target...\n'
 cmake -S "$src_dir/cpp" -B "$build_dir" -G Ninja \
