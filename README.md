@@ -35,7 +35,7 @@ The VST3 bundle contains the VSTGUI editor and upstream preset artwork. The DSP 
 - **Channels** selects how the emulated recording is interpreted: `stereo` preserves left/right, while `mono` averages the two channels and feeds the same signal to both sides of the room effect. It does not change the host's VST3 bus layout; the plugin separately accepts mono or stereo buses.
 - **Bit depth** selects `native`, `16 bit`, or `8 bit`. The latter two quantize source samples onto the corresponding integer amplitude grid before room processing. The optional dither switch adds TPDF dither to that quantization.
 - Both selectors are VST3 parameters and are included in the plugin state, so hosts can save and restore them.
-- In Debug builds, the VSTGUI live-edit button is hidden. The editor still has the UI zoom choices (100%, 125%, 150%, 175%, 200%) in its context menu.
+- The upstream VSTGUI editor is left unchanged to keep Linux rendering stable while the UI zoom control is developed separately.
 
 ## EasyEffects compatibility
 
