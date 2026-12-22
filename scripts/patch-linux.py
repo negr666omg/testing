@@ -44,6 +44,9 @@ def patch_x11_runloop(upstream: Path) -> None:
 
 def patch_editor(upstream: Path) -> None:
     path = upstream / "cpp/plugin/hldspcontroller.cpp"
+    include_old = '#include "vstgui/uidescription/iuidescription.h"\\n'
+    include_new = include_old + '#include "vstgui/uidescription/uiattributes.h"\\n'
+    replace_once(path, include_old, include_new, "complete UIAttributes declaration")
     old = "    using VST3Editor::VST3Editor;"
     new = """    HLRoomEditor(Steinberg::Vst::EditController* controller,
                  VSTGUI::UTF8StringPtr templateName, VSTGUI::UTF8StringPtr xmlFile)
