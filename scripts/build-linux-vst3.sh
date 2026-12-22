@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-readonly UPSTREAM_URL="https://github.com/chelovek-jpeg/goldsrc-dsp.git"
 readonly VST3_SDK_URL="https://github.com/steinbergmedia/vst3sdk.git"
 readonly DEFAULT_UPSTREAM_REF="083a269ee82a2f44f2b80a9234b799dadee03814"
 readonly DEFAULT_SDK_REF="v3.8.1_build_84"
@@ -27,9 +26,14 @@ command -v c++ >/dev/null 2>&1 || fail "a C++ compiler is required"
 mkdir -p "$work_root"
 rm -rf "$src_dir" "$build_dir"
 
-printf '[1/5] Fetching the pinned upstream source...\n'
-git clone --filter=blob:none "$UPSTREAM_URL" "$src_dir"
-git -C "$src_dir" checkout --detach "$upstream_ref"
+printf '[1/5] Resolving the pinned upstream source submodule...\n'
+git -C "$repo_root" submodule sync --recursive
+git -C "$repo_root" submodule update --init --recursive
+[[ -f "$upstream_checkout/cpp/CMakeLists.txt" ]] ||
+    fail "upstream source submodule is unavailable at $upstream_checkout"
+git -C "$upstream_checkout" checkout --detach "$upstream_ref"
+mkdir -p "$src_dir"
+tar -C "$upstream_checkout" --exclude=.git -cf - . | tar -C "$src_dir" -xf -
 
 printf '[2/5] Fetching Steinberg VST3 SDK %s...\n' "$sdk_ref"
 git clone --recursive --branch "$sdk_ref" "$VST3_SDK_URL" "$src_dir/vst3sdk"
@@ -39,7 +43,7 @@ cmake_file="$src_dir/cpp/CMakeLists.txt"
 grep -q 'resource/info.rc' "$cmake_file" ||
     fail "expected Windows resource entry was not found; inspect the upstream CMakeLists.txt"
 sed -i '/resource\/info\.rc/d' "$cmake_file"
-# Linux VSTGUI references IPluginFactoryInternal::iid; compile the SDK implementation explicitly.
+# Keep the VSTGUI archive before the SDK archive so its factory IID reference is resolved.
 python3 - "$cmake_file" <<'PY'
 from pathlib import Path
 import sys
