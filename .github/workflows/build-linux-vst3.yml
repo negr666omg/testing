@@ -1,0 +1,42 @@
+name: Linux VST3 build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Linux x86_64 VST3
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Check out port workspace
+        uses: actions/checkout@v4
+
+      - name: Install VST3 SDK and VSTGUI Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            build-essential cmake ninja-build git pkg-config \
+            libx11-dev libx11-xcb-dev \
+            libxcb-util-dev libxcb-cursor-dev libxcb-keysyms1-dev libxcb-xkb-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev \
+            libfontconfig1-dev libcairo2-dev libfreetype6-dev libpango1.0-dev \
+            libgtkmm-3.0-dev libsqlite3-dev
+
+      - name: Build original GoldSrc DSP VST3 for Linux
+        run: bash scripts/build-linux-vst3.sh
+
+      - name: Upload VST3 bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: goldsrc-dsp-linux-x86_64-vst3
+          path: goldsrc_dsp-linux-x86_64.vst3.tar.gz
+          if-no-files-found: error
+          retention-days: 14
