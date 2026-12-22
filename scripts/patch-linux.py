@@ -55,6 +55,27 @@ def patch_x11_runloop_cleanup(upstream: Path) -> None:
     replace_once(path, old, new, "VSTGUI X11 RunLoop cleanup after the last frame")
 
 
+def patch_x11_child_map(upstream: Path) -> None:
+    # VSTGUI normally maps its X11 child after receiving XEmbed notifications. Some hosts
+    # do not deliver those notifications reliably, leaving a valid child window unmapped.
+    # Map the child from the plug-in side as soon as its frame is created.
+    path = upstream / "vst3sdk/vstgui4/vstgui/lib/platform/linux/x11frame.cpp"
+    old = """\tImpl (::Window parent, CPoint size, IPlatformFrameCallback* frame)
+\t: window (parent, size), drawHandler (window), frame (frame), dndHandler (&window, frame)
+\t{
+\t\tRunLoop::instance ().registerWindowEventHandler (window.getID (), this);
+\t}"""
+    new = """\tImpl (::Window parent, CPoint size, IPlatformFrameCallback* frame)
+\t: window (parent, size), drawHandler (window), frame (frame), dndHandler (&window, frame)
+\t{
+\t\tRunLoop::instance ().registerWindowEventHandler (window.getID (), this);
+\t\tauto xcb = RunLoop::instance ().getXcbConnection ();
+\t\txcb_map_window (xcb, window.getID ());
+\t\txcb_flush (xcb);
+\t}"""
+    replace_once(path, old, new, "map VSTGUI X11 child on frame creation")
+
+
 def patch_ui_zoom_parameters(upstream: Path) -> None:
     params = upstream / "cpp/params.h"
     replace_once(
@@ -518,6 +539,23 @@ tresult HLRoomController::performEdit(Vst::ParamID id, Vst::ParamValue valueNorm
         "controller UI zoom state restoration",
     )
 
+    uidesc = upstream / "cpp/resource/hldsp.uidesc"
+    replace_once(
+        uidesc,
+        """\t\t<view class="CTextLabel" font="Mono10" font-color="~ WhiteCColor" mouse-enabled="false" origin="523, 40" size="125, 12" style-no-frame="true" text-alignment="left" title="by TheEVolk &amp; JPEG" transparent="true"/>""",
+        """\t\t<view class="CTextLabel" font="Mono10" font-color="~ WhiteCColor" mouse-enabled="false" origin="523, 40" size="125, 12" style-no-frame="true" text-alignment="left" title="by TheEVolk &amp; JPEG" transparent="true"/>
+\t\t<view class="CTextLabel" font="Mono10" font-color="Label" mouse-enabled="false" origin="523, 55" size="125, 11" style-no-frame="true" text-alignment="left" title="UI size" transparent="true"/>
+\t\t<view back-color="FieldFill" class="COptionMenu" control-tag="ui_zoom" font="Mono11" font-color="Value" frame-color="FrameStroke" frame-width="1" menu-check-style="true" menu-popup-style="true" origin="523, 68" round-rect-radius="4" size="125, 20" style-round-rect="true" text-alignment="center" transparent="false" wants-focus="true"/>""",
+        "visible UI zoom selector",
+    )
+    replace_once(
+        uidesc,
+        """\t\t<control-tag name="dither" tag="14"/>""",
+        """\t\t<control-tag name="dither" tag="14"/>
+\t\t<control-tag name="ui_zoom" tag="15"/>""",
+        "UI zoom control tag",
+    )
+
 
 def main() -> None:
     if len(sys.argv) != 2:
@@ -528,6 +566,7 @@ def main() -> None:
 
     patch_x11_runloop(upstream)
     patch_x11_runloop_cleanup(upstream)
+    patch_x11_child_map(upstream)
     patch_ui_zoom_parameters(upstream)
 
 
