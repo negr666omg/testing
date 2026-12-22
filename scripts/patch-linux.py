@@ -44,9 +44,17 @@ def patch_x11_runloop(upstream: Path) -> None:
 
 def patch_editor(upstream: Path) -> None:
     path = upstream / "cpp/plugin/hldspcontroller.cpp"
-    include_old = '#include "vstgui/uidescription/iuidescription.h"\\n'
-    include_new = include_old + '#include "vstgui/uidescription/uiattributes.h"\\n'
-    replace_once(path, include_old, include_new, "complete UIAttributes declaration")
+    source = path.read_text(encoding="utf-8")
+    include_anchor = '#include "vstgui/uidescription/iuidescription.h"'
+    include_line = '#include "vstgui/uidescription/uiattributes.h"'
+    if include_line not in source:
+        if source.count(include_anchor) != 1:
+            raise SystemExit(f"cannot patch {path}: UI description include not found exactly once")
+        source = source.replace(include_anchor, include_anchor + chr(10) + include_line, 1)
+        path.write_text(source, encoding="utf-8")
+        print("[ok] complete UIAttributes declaration")
+    else:
+        print("[skip] complete UIAttributes declaration: already applied")
     old = "    using VST3Editor::VST3Editor;"
     new = """    HLRoomEditor(Steinberg::Vst::EditController* controller,
                  VSTGUI::UTF8StringPtr templateName, VSTGUI::UTF8StringPtr xmlFile)
