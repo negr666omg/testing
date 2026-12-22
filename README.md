@@ -28,7 +28,7 @@ INSTALL=1 bash scripts/build-linux-vst3.sh
 
 The build also creates `goldsrc_dsp-linux-x86_64.vst3.tar.gz` in the repository root. Set `INSTALL=0` (the default) to build without installing. `BUILD_DIR`, `UPSTREAM_REF`, `VST3_SDK_REF`, and `VST3_INSTALL_DIR` can override the corresponding defaults.
 
-The VST3 bundle contains the original VSTGUI editor and upstream preset artwork; the Linux build changes the platform packaging, not the DSP or the UI source.
+The VST3 bundle contains the VSTGUI editor and upstream preset artwork. The DSP source remains pinned to upstream; Linux-specific VSTGUI and editor changes are applied reproducibly by `scripts/patch-linux.py`.
 
 ## Plugin controls
 
