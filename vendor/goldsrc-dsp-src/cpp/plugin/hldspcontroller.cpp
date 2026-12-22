@@ -1,0 +1,584 @@
+#include "hldspcontroller.h"
+
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <string_view>
+#include <xcb/xcb.h>
+
+#include "base/source/fstring.h"
+
+#include "vstgui/lib/cbitmap.h"
+#include "vstgui/lib/cbitmapfilter.h"
+#include "vstgui/lib/cdrawcontext.h"
+#include "vstgui/lib/cview.h"
+#include "vstgui/lib/controls/ccontrol.h"
+#include "vstgui/lib/controls/cparamdisplay.h"
+#include "vstgui/lib/events.h"
+#include "vstgui/uidescription/iuidescription.h"
+
+#include "../factory_tables.h"
+#include "../params.h"
+#include "hldspids.h"
+#include "statestream.h"
+
+using namespace Steinberg;
+
+namespace hldsp {
+namespace {
+
+// One popup row: a StringListParameter with compiled-in labels. The editor rows paint from these
+// parameters, and StringListParameter::toString indexes its strings, so the lists are never empty.
+void add_popup(Vst::ParameterContainer& params, const char* title, Vst::ParamID tag,
+               const char* const* names, int count)
+{
+    String name;
+    name.fromUTF8(title);
+    Vst::String128 title16;
+    strncpy16(title16, name.text(), str16BufferSize(Vst::String128));
+    Vst::StringListParameter* param = new Vst::StringListParameter(title16, tag);
+    for (int i = 0; i < count; i++)
+    {
+        String label;
+        label.fromUTF8(names[i]);
+        Vst::String128 item;
+        strncpy16(item, label.text(), str16BufferSize(Vst::String128));
+        param->appendString(item);
+    }
+    params.addParameter(param);
+}
+
+Vst::ParamValue item_normalized(int index, int count)
+{
+    return static_cast<Vst::ParamValue>(static_cast<double>(index) / static_cast<double>(count - 1));
+}
+
+// A two-state switch: one step interval over 0..1 is what makes the editor paint a CCheckBox.
+void add_switch(Vst::ParameterContainer& params, const char* title, Vst::ParamID tag,
+                Vst::ParamValue default_value)
+{
+    String name;
+    name.fromUTF8(title);
+    Vst::String128 title16;
+    strncpy16(title16, name.text(), str16BufferSize(Vst::String128));
+    params.addParameter(new Vst::RangeParameter(
+        title16, tag, nullptr, 0.0, 1.0, default_value, 1.0, Vst::ParameterInfo::kCanAutomate));
+}
+
+// The host can still resize the editor; each accepted size is snapped to one of the
+// persistent UI size parameter values so the host state and the actual window cannot diverge.
+void map_embedded_x11_children(void* parent)
+{
+    if (!parent)
+        return;
+
+    xcb_connection_t* connection = xcb_connect(nullptr, nullptr);
+    if (!connection)
+        return;
+    if (xcb_connection_has_error(connection) != 0)
+    {
+        xcb_disconnect(connection);
+        return;
+    }
+
+    const auto parent_window =
+        static_cast<xcb_window_t>(reinterpret_cast<std::uintptr_t>(parent));
+    // The host creates a dedicated, mapped X11 container for this editor. VSTGUI owns
+    // its child windows, but some XEmbed hosts do not map them after attachment.
+    xcb_map_subwindows(connection, parent_window);
+    xcb_flush(connection);
+    xcb_disconnect(connection);
+}
+
+class HLRoomEditor final : public VSTGUI::VST3Editor
+{
+public:
+    HLRoomEditor(HLRoomController* controller, VSTGUI::UTF8StringPtr templateName,
+                 VSTGUI::UTF8StringPtr xmlFile)
+        : VST3Editor(controller, templateName, xmlFile), controller_(controller)
+    {
+    }
+
+protected:
+    double snap(Steinberg::ViewRect* rect) const
+    {
+        VSTGUI::CPoint lo, hi;
+        getEditorSizeConstrains(lo, hi);
+        const double dpi = getContentScaleFactor();
+        double width = static_cast<double>(rect->getWidth());
+        if (width < lo.x * dpi)
+            width = lo.x * dpi;
+        else if (width > hi.x * dpi)
+            width = hi.x * dpi;
+
+        const double requested = width / (lo.x * dpi);
+        const int index = ui_zoom_index_from_factor(requested);
+        const double factor = kUiZoomFactors[index];
+        width = lo.x * dpi * factor;
+        rect->right = rect->left + static_cast<Steinberg::int32>(std::llround(width));
+        rect->bottom = rect->top + static_cast<Steinberg::int32>(std::llround(width * lo.y / lo.x));
+        return factor;
+    }
+
+    Steinberg::tresult PLUGIN_API checkSizeConstraint(Steinberg::ViewRect* rect) override
+    {
+        snap(rect);
+        return Steinberg::kResultTrue;
+    }
+
+    Steinberg::tresult PLUGIN_API onSize(Steinberg::ViewRect* newSize) override
+    {
+        Steinberg::ViewRect snapped = *newSize;
+        const double factor = snap(&snapped);
+        setZoomFactor(factor);
+        const Steinberg::tresult result = VST3Editor::onSize(&snapped);
+        if (open_complete_)
+            controller_->set_ui_zoom_from_editor(factor);
+        return result;
+    }
+
+    bool PLUGIN_API open(void* parent, const VSTGUI::PlatformType& type) override
+    {
+        const bool result = VST3Editor::open(parent, type);
+        if (result)
+        {
+            // Apply the stored parameter after the host has attached the native frame. Initial
+            // onSize callbacks during open must not overwrite the saved choice.
+            setZoomFactor(controller_->get_ui_zoom_factor());
+            // Map the editor's child X11 windows from the plugin side. The parent is the
+            // host-owned XEmbed container supplied to IPlugView::open().
+            map_embedded_x11_children(parent);
+            open_complete_ = true;
+        }
+        return result;
+    }
+
+    void PLUGIN_API close() override
+    {
+        open_complete_ = false;
+        VST3Editor::close();
+    }
+
+private:
+    HLRoomController* controller_;
+    bool open_complete_ = false;
+};
+
+// One arrow of the pager row: a click zone this wide with a triangle of this half-height inside it.
+constexpr double kArrowBox = 20.;
+constexpr double kArrowHalf = 8.;
+
+// What the picture view always shows is "full2": the window filled with a strongly blurred copy of the
+// picture, the sharp picture in its slot, and the panels and the popup rows translucent black under it,
+// which is what keeps a wallpaper readable through them. That black is the uidesc's own FrameFill and
+// FieldFill at 0x4c alpha - 30% opaque, the 70% transparency asked for.
+//
+// The pictures ship inside the bundle: <bitmaps> in the uidesc binds each name below to its file in
+// Contents/Resources, and the description decodes one the first time its row is drawn and keeps it. The
+// row's own number picks the picture, so 00 is the row that leaves the room off and 01 is "01: Generic".
+constexpr const char* kPresetPictures[] = {
+    "p00",  "p01",  "p02",  "p03",  "p04",  "p05",  "p06",  "p07",  "p08",  "p09",
+    "p10",  "p11",  "p12",  "p13",  "p14",  "p15",  "p16",  "p17",  "p18",  "p19",
+    "p20",  "p21",  "p22",  "p23",  "p24",  "p25",  "p26",  "p27",  "p28",
+};
+constexpr int kPresetPictureCount = static_cast<int>(sizeof(kPresetPictures) / sizeof(kPresetPictures[0]));
+static_assert(kPresetPictureCount == static_cast<int>(FACTORY_PRESET_NAMES.size()),
+              "one picture per preset row");
+
+// How far VSTGUI's box blur reaches into the art, in its pixels. The filter halves the value and the
+// algorithm averages 2*r+1 of them per axis, so this is a 97-pixel box - far past a downsampling artefact
+// and into the smear a wallpaper background is read as.
+constexpr int32_t kBlurRadius = 96;
+
+// The window is the blurred copy of the picture, so the sharp preview is the one rect the skin no longer
+// declares for this view: the 136,8 320x240 slot the uidesc used to give it, kept here as where the row's
+// picture sits.
+const VSTGUI::CRect kSlot(136., 8., 456., 248.);
+
+// The pictures are of whatever size they were saved at, and no bitmap route of VSTGUI can shrink one for
+// us: CBitmap::draw clips the bitmap to the destination rect, and D2D's fillRectWithBitmap builds an image
+// brush whose transform is only a translate - both show the art's top-left corner at any smaller window.
+// The fit has to come from the draw context transform, because D2D's DrawBitmap maps the whole bitmap onto
+// the destination rect in the transform space it is given. So the art is drawn at its own size under a
+// transform that carries the per-axis source->rect scale, and the slot and the window then each hold one
+// resampled picture at every window size.
+class HLBackgroundView final : public VSTGUI::CControl
+{
+public:
+    HLBackgroundView(const VSTGUI::CRect& size, const VSTGUI::IUIDescription* description)
+        : VSTGUI::CControl(size), description_(description)
+    {
+    }
+    HLBackgroundView(const HLBackgroundView& other)
+        : VSTGUI::CControl(other), description_(other.description_)
+    {
+    }
+
+    // CBaseObject answers newCopy with "no copy", so a control that can be copied says it by hand. The
+    // CLASS_METHODS macro for it names CBaseObject unqualified, which only resolves inside namespace VSTGUI.
+    VSTGUI::CBaseObject* newCopy() const override { return new HLBackgroundView(*this); }
+
+    void draw(VSTGUI::CDrawContext* context) override
+    {
+        // The editor's parameter listener holds this control because of its preset tag, so the value here is
+        // the row the popup shows - picked in the popup, stepped by the pager row or moved by the host - and
+        // the picture is that row's, looked up by name rather than loaded from anywhere.
+        const int row = game_index(getValueNormalized(), kPresetPictureCount);
+        VSTGUI::CBitmap* art = description_->getBitmap(kPresetPictures[row]);
+        if (art)
+        {
+            // This view's rect is the whole window, so the blurred copy is what every panel sits on and the
+            // sharp picture only ever goes back into its slot. The panels and the popup rows are translucent
+            // black in the uidesc's own colour table, so no tint has to be applied from here.
+            ensure_blurred(row, art);
+            fit(blurred_ ? blurred_.get() : art, getViewSize(), context);
+            if (blurred_)
+                fit(art, kSlot, context);
+        }
+        setDirty(false);
+    }
+
+private:
+    // The one resampling route this VSTGUI offers: the transform carries the per-axis source->rect scale,
+    // because D2D's DrawBitmap maps the whole bitmap onto the destination rect in the transform space it is
+    // given, while every bitmap attribute and fillRectWithBitmap only clips.
+    void fit(VSTGUI::CBitmap* art, const VSTGUI::CRect& rect, VSTGUI::CDrawContext* context) const
+    {
+        const VSTGUI::CRect source(0, 0, art->getWidth(), art->getHeight());
+        // A bitmap whose file did not load is still non-null, and its size would be 0 -> 0 division.
+        if (source.getWidth() <= 0. || source.getHeight() <= 0.)
+            return;
+        // Built in one go rather than with translate()+scale(): CGraphicsTransform's mutating scale also
+        // multiplies an already set translation, and the frame's zoom is composed with this as current * fit,
+        // so fit has to map art pixels straight onto the rect's own coordinates.
+        const VSTGUI::CGraphicsTransform scale(
+            rect.getWidth() / source.getWidth(), 0., 0., rect.getHeight() / source.getHeight(), rect.left,
+            rect.top);
+        {
+            VSTGUI::CDrawContext::Transform scoped(*context, scale);
+            // CBitmap::draw keeps its clipping to the destination rect harmless here: the clip is read back
+            // through the inverse of the active transform, so it arrives in art pixels.
+            art->draw(context, source);
+        }
+    }
+
+    // VSTGUI's own box blur, the filter CShadowViewContainer uses for its shadow, built once per preset row.
+    // run(false) rather than run(true): replacing the input would blur the art in place, and the sharp
+    // picture in the middle needs it intact.
+    void ensure_blurred(int row, VSTGUI::CBitmap* art)
+    {
+        if (blurred_ && blurred_row_ == row)
+            return;
+        blurred_ = nullptr;
+        blurred_row_ = row;
+        VSTGUI::SharedPointer<VSTGUI::BitmapFilter::IFilter> filter(
+            VSTGUI::BitmapFilter::Factory::getInstance().createFilter(
+                VSTGUI::BitmapFilter::Standard::kBoxBlur));
+        if (!filter)
+            return;
+        filter->setProperty(VSTGUI::BitmapFilter::Standard::Property::kInputBitmap, art);
+        filter->setProperty(VSTGUI::BitmapFilter::Standard::Property::kRadius, kBlurRadius);
+        if (!filter->run(false))
+            return;
+        const VSTGUI::BitmapFilter::Property& out =
+            filter->getProperty(VSTGUI::BitmapFilter::Standard::Property::kOutputBitmap);
+        if (out.getType() != VSTGUI::BitmapFilter::Property::kObject)
+            return;
+        // The filter's property holds the only other reference to it and drops it when the filter dies here,
+        // so this assignment has to take its own.
+        blurred_ = dynamic_cast<VSTGUI::CBitmap*>(out.getObject());
+    }
+
+    const VSTGUI::IUIDescription* description_;
+    // The blurred copy of the picture of blurred_row_, built on the first paint that asks for it.
+    VSTGUI::SharedPointer<VSTGUI::CBitmap> blurred_;
+    int blurred_row_ = -1;
+};
+
+// The two arrows under the preset row step through the compiled-in rows, wrapping at both ends. It is a
+// CControl carrying the preset tag rather than a plain view, and that is the whole reason: the editor's
+// parameter listener holds every control of one tag, so a click here pushes the value
+// through the controller and the listener writes the row it lands on back into the popup above, while a pick
+// in the popup - or a move by the host - moves this row with it. It keeps no preset number of its own, and
+// the picture view hangs off the same listener for the same reason.
+class HLPresetPagerView final : public VSTGUI::CControl
+{
+public:
+    explicit HLPresetPagerView(const VSTGUI::CRect& size)
+        : VSTGUI::CControl(size)
+    {
+    }
+    HLPresetPagerView(const HLPresetPagerView& other)
+        : VSTGUI::CControl(other)
+    {
+    }
+
+    // CBaseObject answers newCopy with "no copy", so a control that can be copied says it by hand. The
+    // CLASS_METHODS macro for it names CBaseObject unqualified, which only resolves inside namespace VSTGUI.
+    VSTGUI::CBaseObject* newCopy() const override { return new HLPresetPagerView(*this); }
+
+    void draw(VSTGUI::CDrawContext* context) override
+    {
+        const VSTGUI::CRect row = getViewSize();
+        const double middle = (row.top + row.bottom) / 2.;
+        const double inset = 4.;
+        context->setDrawMode(VSTGUI::kAntiAliasing);
+        context->setLineWidth(1.);
+        context->setFrameColor(VSTGUI::CColor(0, 0, 0, 210));
+        context->setFillColor(VSTGUI::CColor(255, 255, 255, 235));
+        const VSTGUI::PointList left{{row.left + inset + kArrowHalf + 2., middle - kArrowHalf},
+                                     {row.left + inset + kArrowHalf + 2., middle + kArrowHalf},
+                                     {row.left + inset, middle}};
+        const VSTGUI::PointList right{{row.right - inset - kArrowHalf - 2., middle - kArrowHalf},
+                                      {row.right - inset - kArrowHalf - 2., middle + kArrowHalf},
+                                      {row.right - inset, middle}};
+        context->drawPolygon(left, VSTGUI::kDrawFilledAndStroked);
+        context->drawPolygon(right, VSTGUI::kDrawFilledAndStroked);
+        setDirty(false);
+    }
+
+    void onMouseDownEvent(VSTGUI::MouseDownEvent& event) override
+    {
+        if (!event.buttonState.isLeft())
+            return;
+        // The point arrives in the container's own points, the space this row's rect was built in.
+        const VSTGUI::CRect row = getViewSize();
+        const VSTGUI::CPoint where = event.mousePosition;
+        if (!row.pointInside(where))
+            return;
+        int delta = 0;
+        if (where.x < row.left + kArrowBox)
+            delta = -1;
+        else if (where.x >= row.right - kArrowBox)
+            delta = 1;
+        // The strip between the arrows is nobody's: leaving the event alone lets it reach the row beneath.
+        if (delta == 0)
+            return;
+        event.consumed = true;
+        const int count = static_cast<int>(FACTORY_PRESET_NAMES.size());
+        const int current = game_index(getValueNormalized(), count);
+        setValueNormalized(static_cast<float>(
+            item_normalized((current + delta + count) % count, count)));
+        // The editor only hands a control's value on while that control is editing.
+        beginEdit();
+        valueChanged();
+        endEdit();
+    }
+};
+
+} // namespace
+
+tresult PLUGIN_API HLRoomController::initialize(FUnknown* context)
+{
+    tresult result = EditController::initialize(context);
+    if (result == kResultTrue)
+    {
+        for (int i = 0; i < kParamCount; i++)
+        {
+            String name;
+            name.fromUTF8(param_name(i));
+            Vst::String128 title;
+            strncpy16(title, name.text(), str16BufferSize(Vst::String128));
+            // A RangeParameter carries the plain room_* range, so both the host's generic UI and
+            // our value labels print plain numbers instead of 0..1.
+            const bool flag = param_is_flag(i);
+            Vst::Parameter* param = parameters.addParameter(new Vst::RangeParameter(
+                title, i, nullptr, param_min(i), param_max(i), param_default(i), flag ? 1.0 : 0.0,
+                Vst::ParameterInfo::kCanAutomate));
+            // The Rust editor prints three decimals; a switch has two states to print.
+            if (!flag)
+                param->setPrecision(3);
+        }
+
+        add_popup(parameters, "Preset", kPresetTag, FACTORY_PRESET_NAMES.data(),
+                  static_cast<int>(FACTORY_PRESET_NAMES.size()));
+
+        add_popup(parameters, "sample rate", kSampleRateTag, kSampleRateNames, kSampleRateCount);
+        add_popup(parameters, "channels", kGameMonoTag, kGameMonoNames, kGameMonoCount);
+        add_popup(parameters, "bit depth", kBitDepthTag, kBitDepthNames, kBitDepthCount);
+
+        // HL Alpha is the engine's dsp_coeff_table cvar; dither is the TPDF draw on the depth grid,
+        // and clearing it leaves the bare grid, the way SoX's -D does. Cleared is how it starts.
+        add_switch(parameters, "HL Alpha", kAlphaTag, 0.0);
+        add_switch(parameters, "dither", kDitherTag, 0.0);
+        add_popup(parameters, "UI size", kUiZoomTag, kUiZoomNames, kUiZoomCount);
+    }
+    return result;
+}
+
+IPlugView* PLUGIN_API HLRoomController::createView(FIDString name)
+{
+    if (std::string_view(name) == Vst::ViewType::kEditor)
+    {
+        auto* editor = new HLRoomEditor(this, "view", "hldsp.uidesc");
+        editor->setZoomFactor(get_ui_zoom_factor());
+        return editor;
+    }
+    return nullptr;
+}
+
+VSTGUI::CView* HLRoomController::createCustomView(VSTGUI::UTF8StringPtr name,
+                                                 const VSTGUI::UIAttributes& attributes,
+                                                 const VSTGUI::IUIDescription* description,
+                                                 VSTGUI::VST3Editor* editor)
+{
+    // Only the view has to be ours: the base creator still applies origin, size and the control tag, and the
+    // control part of it is what puts this editor up as the view's listener. That is how the parameter
+    // listener of the preset tag finds both rows and writes the row it holds into each of them - the picture
+    // view resolves that row's name in the uidesc's <bitmaps> table, and the window-sized rect the blurred
+    // wallpaper is drawn into stays declared in the file rather than taken at runtime.
+    if (std::string_view(name) == "hl_bg")
+        return new HLBackgroundView(VSTGUI::CRect(0, 0, 0, 0), description);
+    if (std::string_view(name) == "hl_pager")
+        return new HLPresetPagerView(VSTGUI::CRect(0, 0, 0, 0));
+    return VST3EditorDelegate::createCustomView(name, attributes, description, editor);
+}
+
+void HLRoomController::didOpen(VSTGUI::VST3Editor* editor)
+{
+    active_editor_ = editor;
+}
+
+void HLRoomController::willClose(VSTGUI::VST3Editor* editor)
+{
+    if (active_editor_ == editor)
+        active_editor_ = nullptr;
+}
+
+double HLRoomController::get_ui_zoom_factor()
+{
+    return ui_zoom_factor(static_cast<float>(getParamNormalized(kUiZoomTag)));
+}
+
+void HLRoomController::set_ui_zoom_from_editor(double factor)
+{
+    const int index = ui_zoom_index_from_factor(factor);
+    if (game_index(static_cast<float>(getParamNormalized(kUiZoomTag)), kUiZoomCount) == index)
+        return;
+
+    const Vst::ParamValue normalized = item_normalized(index, kUiZoomCount);
+    beginEdit(kUiZoomTag);
+    setParamNormalized(kUiZoomTag, normalized);
+    performEdit(kUiZoomTag, normalized);
+    endEdit(kUiZoomTag);
+}
+
+tresult HLRoomController::performEdit(Vst::ParamID id, Vst::ParamValue valueNormalized)
+{
+    // Nothing but the moved control reaches the host: the row (a pick, a pager arrow) or the HL
+    // Alpha switch. The nine room values are deliberately not published here - this host turns a
+    // performEdit outside a begin/end pair into an edit of its own, so publishing them gave one pick
+    // ten history entries and undo then walked through nine no-ops before the previous row. They
+    // follow the row in this parameter list, and the processor reads them from the same table when
+    // the host replays the row, so that single entry still restores the whole room.
+    return EditController::performEdit(id, valueNormalized);
+}
+
+tresult HLRoomController::setParamNormalized(Vst::ParamID tag, Vst::ParamValue valueNormalized)
+{
+    if (tag == kUiZoomTag)
+    {
+        const tresult result = EditController::setParamNormalized(tag, valueNormalized);
+        if (active_editor_)
+            active_editor_->setZoomFactor(get_ui_zoom_factor());
+        return result;
+    }
+
+    // Everything that moves the row lands here: a pick in the popup, a pager arrow, and a host
+    // playing an undo or an automation lane back. The nine room values follow the row in the
+    // parameter list only - never through performEdit - so the knobs move with the picture, and the
+    // host keeps one edit (the row) instead of ten for one pick. Where those nine values actually
+    // come from on the other side is the processor's apply_row(), which reads the same table.
+    if (!loading_)
+    {
+        if (tag == kPresetTag)
+        {
+            const bool moved = valueNormalized != getParamNormalized(tag);
+            const tresult result = EditController::setParamNormalized(tag, valueNormalized);
+            if (moved)
+                set_preset_values(game_index(static_cast<float>(valueNormalized),
+                                             static_cast<int>(FACTORY_PRESET_NAMES.size())));
+            return result;
+        }
+        if (tag == kAlphaTag)
+        {
+            const int alpha = game_index(static_cast<float>(valueNormalized), 2);
+            const tresult result = EditController::setParamNormalized(tag, valueNormalized);
+            if (alpha != hl_alpha_)
+            {
+                // Flipping dsp_coeff_table makes the engine re-send the whole row from the new table
+                // (room_typeprev = -1 plus SX_ReloadRoomFX), so the row has to be read again from
+                // whichever table is now selected.
+                hl_alpha_ = alpha;
+                set_preset_values(game_index(static_cast<float>(getParamNormalized(kPresetTag)),
+                                             static_cast<int>(FACTORY_PRESET_NAMES.size())));
+            }
+            return result;
+        }
+    }
+    return EditController::setParamNormalized(tag, valueNormalized);
+}
+
+void HLRoomController::set_preset_values(int index)
+{
+    const RoomPreset& p =
+        (hl_alpha_ != 0 ? ROOM_PRESETS_ALPHA : ROOM_PRESETS)[static_cast<size_t>(index)];
+    // Plain values in parameter order, which is RoomPreset's field order. The emulation switches
+    // stay put: rgsxpre rows carry only the room coefficients, like in the engine.
+    const float plain[kParamCount] = {p.room_lp,        p.room_mod,     p.room_size,
+                                      p.room_refl,      p.room_rvblp,   p.room_delay,
+                                      p.room_feedback,  p.room_dlylp,   p.room_left};
+
+    for (int i = 0; i < kParamCount; i++)
+        EditController::setParamNormalized(i, static_cast<Vst::ParamValue>(param_normalize(i, plain[i])));
+}
+
+tresult PLUGIN_API HLRoomController::setComponentState(IBStream* state)
+{
+    // The component stream carries the processor's JSON state; mirror it into the controller's
+    // parameter list so the host UI shows what was loaded.
+    float plain[kParamCount];
+    bool found[kParamCount];
+    int preset = 0;
+    int sample_rate = 0;
+    int game_mono = 0;
+    int hl_alpha = 0;
+    int bit_depth = 0;
+    int dither = 0;
+    int ui_zoom = 0;
+    // The room_* values below are the saved ones, so the row's hook must not re-apply its table over
+    // them: a row re-applied here would drop whatever was tweaked away from it.
+    loading_ = true;
+    if (!read_component_state(state, plain, found, &preset, &sample_rate, &game_mono, &hl_alpha,
+                              &bit_depth, &dither, &ui_zoom))
+    {
+        loading_ = false;
+        return kResultFalse;
+    }
+
+    for (int i = 0; i < kParamCount; i++)
+    {
+        if (found[i])
+            setParamNormalized(i, static_cast<Vst::ParamValue>(param_normalize(i, plain[i])));
+    }
+
+    // Only the parameter moves, never set_preset_values: the room_* values above are the saved ones,
+    // and a row re-applied over them would drop whatever was tweaked away from the table. The popup,
+    // the pager arrows and the picture view all read this one parameter, so the row is what they show.
+    setParamNormalized(kPresetTag, item_normalized(preset,
+                                                   static_cast<int>(FACTORY_PRESET_NAMES.size())));
+
+    setParamNormalized(kSampleRateTag, item_normalized(sample_rate, kSampleRateCount));
+    setParamNormalized(kGameMonoTag, item_normalized(game_mono, kGameMonoCount));
+    setParamNormalized(kBitDepthTag, item_normalized(bit_depth, kBitDepthCount));
+    setParamNormalized(kDitherTag, dither != 0 ? 1.0 : 0.0);
+    if (ui_zoom < 0 || ui_zoom >= kUiZoomCount)
+        ui_zoom = 0;
+    setParamNormalized(kUiZoomTag, item_normalized(ui_zoom, kUiZoomCount));
+    hl_alpha_ = hl_alpha != 0 ? 1 : 0;
+    setParamNormalized(kAlphaTag, hl_alpha_ != 0 ? 1.0 : 0.0);
+    loading_ = false;
+    return kResultOk;
+}
+
+} // namespace hldsp

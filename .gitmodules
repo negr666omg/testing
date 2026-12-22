@@ -1,3 +1,0 @@
-[submodule "vendor/goldsrc-dsp"]
-	path = vendor/goldsrc-dsp
-	url = https://github.com/chelovek-jpeg/goldsrc-dsp.git
