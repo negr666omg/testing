@@ -2,7 +2,7 @@
 
 This repository builds [chelovek-jpeg/goldsrc-dsp](https://github.com/chelovek-jpeg/goldsrc-dsp) as a Linux VST3 plug-in. The upstream DSP source is pinned as the `vendor/goldsrc-dsp` Git submodule at commit `083a269ee82a2f44f2b80a9234b799dadee03814`.
 
-The Linux build applies only the compatibility adjustments needed here: removal of a Windows-only resource from the Linux CMake target, static-library link ordering, and the VSTGUI X11 RunLoop initialization-order fix. The upstream editor layout and controls are otherwise left unchanged.
+The Linux build applies reproducible compatibility patches: removal of a Windows-only resource from the Linux CMake target, static-library link ordering, VSTGUI X11 RunLoop initialization and cleanup fixes, and a persistent editor-size parameter.
 
 ## Linux build and installation
 
@@ -41,6 +41,14 @@ The build creates `goldsrc_dsp-linux-x86_64.vst3.tar.gz` in the repository root.
 
 The script defaults to a two-job build to limit peak memory use. Do not run the whole script through `sudo`; only the installation commands need elevated privileges.
 
+## Editor size and saved state
+
+The host-visible **UI size** parameter offers 100%, 125%, 150%, 175%, and 200%. It scales the complete editor and is saved in the VST3 component state alongside the audio settings. Older projects without this key default to 100%.
+
+Dragging the editor edge is also supported. The window snaps to the same five values and writes the selected value back to the parameter, so both ways of changing size stay in sync.
+
+The Linux VSTGUI patch clears the host IRunLoop reference when the last X11 editor frame closes. The X11 platform factory otherwise retains the old PlugFrame run loop after the window is closed; a later editor open can then attach to that stale event loop and fail to redraw. The new editor attaches to a fresh host run loop each time.
+
 ## Validator note
 
 The Steinberg VST3 Validator is disabled during the scripted build with `SMTG_RUN_VST_VALIDATOR=OFF`. On the local Debug build it was observed to terminate with SIGSEGV after the processing tests even though the plug-in shared library had linked. This setting avoids that unrelated post-build crash from blocking bundle creation; it does not claim that the validator passed.
@@ -68,11 +76,11 @@ A genuine EasyEffects integration requires a separate patch to EasyEffects' own 
 
 - [x] Linux x86_64 VST3 bundle builds on the GitHub Actions Ubuntu 24.04 runner.
 - [x] Original `hldsp.uidesc` and all 29 preset images are packaged.
-- [x] The VST3 editor was opened successfully in ZestBay on the local Arch/CachyOS setup.
+- [ ] Repeated editor open/close lifecycle and saved zoom runtime-tested on Linux hosts.
 - [ ] Steinberg Validator run completed successfully on the local Debug build; it previously terminated with SIGSEGV, so automatic invocation is disabled as described above.
 - [ ] EasyEffects-native integration implemented and tested.
 
-The GUI resources are included in the VST3 bundle. Interactive GUI verification is confirmed for the local ZestBay setup; behavior in other hosts may differ.
+The GUI resources are included in the VST3 bundle. The X11 editor lifecycle patch and persistent UI size parameter are compiled in CI; interactive reopen/state tests still need confirmation in a real host.
 
 ## Licensing
 
