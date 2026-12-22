@@ -1,12 +1,12 @@
 # GoldSrc DSP — Linux port workspace
 
-This repository ports [chelovek-jpeg/goldsrc-dsp](https://github.com/chelovek-jpeg/goldsrc-dsp) from its Windows-only build setup to Linux while keeping the upstream DSP and VSTGUI editor sources unchanged.
+This repository ports [chelovek-jpeg/goldsrc-dsp](https://github.com/chelovek-jpeg/goldsrc-dsp) from its Windows-only build setup to Linux. The upstream DSP source is pinned unchanged; the build applies a small, reproducible Linux compatibility patch to VSTGUI and editor-only fixes to the plugin controller.
 
 The exact upstream source is pinned as the `vendor/goldsrc-dsp` Git submodule at `083a269ee82a2f44f2b80a9234b799dadee03814`.
 
 ## Linux VST3 build
 
-The script fetches the pinned upstream tree and Steinberg VST3 SDK `v3.8.1_build_84`, applies the one platform-specific CMake adjustment (the Windows `.rc` resource is not compiled on Linux), then builds and packages the original VST3 bundle.
+The script fetches the pinned upstream tree and Steinberg VST3 SDK `v3.8.1_build_84`, removes the Windows-only `.rc` resource from the Linux build, fixes VSTGUI's X11 run-loop initialization order, and applies the editor zoom / edit-button settings before building and packaging the VST3 bundle.
 
 On Arch Linux / CachyOS, install the build and runtime dependencies:
 
@@ -29,6 +29,13 @@ INSTALL=1 bash scripts/build-linux-vst3.sh
 The build also creates `goldsrc_dsp-linux-x86_64.vst3.tar.gz` in the repository root. Set `INSTALL=0` (the default) to build without installing. `BUILD_DIR`, `UPSTREAM_REF`, `VST3_SDK_REF`, and `VST3_INSTALL_DIR` can override the corresponding defaults.
 
 The VST3 bundle contains the original VSTGUI editor and upstream preset artwork; the Linux build changes the platform packaging, not the DSP or the UI source.
+
+## Plugin controls
+
+- **Channels** selects how the emulated recording is interpreted: `stereo` preserves left/right, while `mono` averages the two channels and feeds the same signal to both sides of the room effect. It does not change the host's VST3 bus layout; the plugin separately accepts mono or stereo buses.
+- **Bit depth** selects `native`, `16 bit`, or `8 bit`. The latter two quantize source samples onto the corresponding integer amplitude grid before room processing. The optional dither switch adds TPDF dither to that quantization.
+- Both selectors are VST3 parameters and are included in the plugin state, so hosts can save and restore them.
+- In Debug builds, the VSTGUI live-edit button is hidden. The editor still has the UI zoom choices (100%, 125%, 150%, 175%, 200%) in its context menu.
 
 ## EasyEffects compatibility
 

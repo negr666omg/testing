@@ -66,7 +66,10 @@ if source.count(old) != 1:
 path.write_text(source.replace(old, new, 1))
 PY
 
-printf '[4/5] Configuring and compiling the original VST3 target...\n'
+printf '[4/6] Applying reproducible Linux runtime and editor patches...\n'
+python3 "$repo_root/scripts/patch-linux.py" "$src_dir"
+
+printf '[5/6] Configuring and compiling the original VST3 target...\n'
 cmake -S "$src_dir/cpp" -B "$build_dir" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DSMTG_ENABLE_VST3_PLUGIN_EXAMPLES=OFF \
@@ -74,7 +77,7 @@ cmake -S "$src_dir/cpp" -B "$build_dir" -G Ninja \
     -DSMTG_ENABLE_VSTGUI_SUPPORT=ON
 cmake --build "$build_dir" --parallel
 
-printf '[5/5] Verifying and packaging the Linux VST3 bundle...\n'
+printf '[6/6] Verifying and packaging the Linux VST3 bundle...\n'
 bundle="$(find "$build_dir" -name 'goldsrc_dsp.vst3' -print -quit)"
 [[ -n "$bundle" ]] || {
     printf 'Build tree contents:\n' >&2
