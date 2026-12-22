@@ -8,7 +8,15 @@ The exact upstream source is pinned as the `vendor/goldsrc-dsp` Git submodule at
 
 The script fetches the pinned upstream tree and Steinberg VST3 SDK `v3.8.1_build_84`, applies the one platform-specific CMake adjustment (the Windows `.rc` resource is not compiled on Linux), then builds and packages the original VST3 bundle.
 
-On an Arch-based system, install a C++17 toolchain, CMake, Ninja, Git, and the Linux development dependencies required by Steinberg VSTGUI (XCB/XKB, fontconfig, cairo, freetype, pango, gtkmm and sqlite development packages). On Ubuntu 24.04 these are installed by the included CI workflow.
+On Arch Linux / CachyOS, install the build and runtime dependencies:
+
+```bash
+sudo pacman -S --needed base-devel cmake ninja git python pkgconf \
+  libx11 libxext libsm libice libxcb xcb-util xcb-util-cursor xcb-util-keysyms \
+  libxkbcommon libxkbcommon-x11 fontconfig cairo freetype2 pango glib2 gtkmm3 sqlite
+```
+
+On Ubuntu 24.04 these dependencies are installed by the included CI workflow.
 
 Build and install into `~/.vst3`:
 
@@ -30,13 +38,16 @@ A genuine EasyEffects integration requires a separate patch to EasyEffects' own 
 
 ## Verification status
 
+Successful build: [GitHub Actions run 10](https://github.com/negr666omg/testing/actions/runs/50959823694). The build artifact is named `goldsrc-dsp-linux-x86_64-vst3`.
+
 - [x] Linux build script and Ubuntu 24.04 CI workflow added.
-- [ ] Linux VST3 CI build passed.
-- [ ] VST3 validator / host scan passed.
-- [ ] GUI opened and all 29 preset images/controls verified on Linux.
+- [x] Linux x86_64 VST3 CI build passed (GitHub Actions run 10).
+- [x] Steinberg VST3 Validator successfully loaded the module.
+- [x] Original `hldsp.uidesc` and all 29 preset images are packaged.
+- [ ] Editor opened and controls interacted with in a real Linux DAW.
 - [ ] EasyEffects-native integration implemented and tested.
 
-No successful compilation or GUI runtime test is claimed until the corresponding checks pass.
+The CI build and VST3 Validator checks passed. The GUI source and all of its resources are present in the bundle, but an interactive GUI session has not yet been tested in a desktop DAW. EasyEffects-native integration is not implemented: stock EasyEffects is not a generic VST/LV2 host and requires a dedicated source-level effect integration.
 
 ## Licensing
 
