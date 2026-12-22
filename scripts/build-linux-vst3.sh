@@ -40,7 +40,26 @@ grep -q 'resource/info.rc' "$cmake_file" ||
     fail "expected Windows resource entry was not found; inspect the upstream CMakeLists.txt"
 sed -i '/resource\/info\.rc/d' "$cmake_file"
 # Linux VSTGUI references IPluginFactoryInternal::iid; compile the SDK implementation explicitly.
-sed -i '/preset_state\.cpp/a\    ${SDK_DIR}/public.sdk/source/main/pluginfactory.cpp' "$cmake_file"
+python3 - "$cmake_file" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+source = path.read_text()
+old = """target_link_libraries(goldsrc_dsp
+    PRIVATE
+        sdk
+        vstgui_support
+)"""
+new = """target_link_libraries(goldsrc_dsp
+    PRIVATE
+        vstgui_support
+        sdk
+)"""
+if source.count(old) != 1:
+    raise SystemExit("expected upstream target_link_libraries block was not found exactly once")
+path.write_text(source.replace(old, new, 1))
+PY
 
 printf '[4/5] Configuring and compiling the original VST3 target...\n'
 cmake -S "$src_dir/cpp" -B "$build_dir" -G Ninja \
