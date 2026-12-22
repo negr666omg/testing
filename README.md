@@ -2,7 +2,7 @@
 
 This repository ports [chelovek-jpeg/goldsrc-dsp](https://github.com/chelovek-jpeg/goldsrc-dsp) from its Windows-only build setup to Linux while keeping the upstream DSP and VSTGUI editor sources unchanged.
 
-Pinned upstream source: `083a269ee82a2f44f2b80a9234b799dadee03814`.
+The exact upstream source is pinned as the `vendor/goldsrc-dsp` Git submodule at `083a269ee82a2f44f2b80a9234b799dadee03814`.
 
 ## Linux VST3 build
 
@@ -13,7 +13,7 @@ On an Arch-based system, install a C++17 toolchain, CMake, Ninja, Git, and the L
 Build and install into `~/.vst3`:
 
 ```bash
-git clone https://github.com/negr666omg/testing.git
+git clone --recurse-submodules https://github.com/negr666omg/testing.git
 cd testing
 INSTALL=1 bash scripts/build-linux-vst3.sh
 ```
