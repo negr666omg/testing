@@ -59,7 +59,7 @@ cmake -S "$src_dir/cpp" -B "$build_dir" -G Ninja \
 printf '[5/5] Compiling GoldSrc DSP...\n'
 cmake --build "$build_dir" --parallel "$build_jobs"
 
-printf '[5/5] Verifying and packaging the Linux VST3 bundle...\n'
+printf '[6/6] Verifying and packaging the Linux VST3 bundle...\n'
 bundle="$(find "$build_dir" -name 'goldsrc_dsp.vst3' -print -quit)"
 [[ -n "$bundle" ]] || {
     printf 'Build tree contents:\n' >&2
